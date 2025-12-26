@@ -15,6 +15,7 @@ click==8.0.4
 contextlib2==21.6.0
 cryptography==37.0.1
 cycler==0.11.0
+deepspeed==0.4.0
 einops==0.6.0
 exceptiongroup==1.0.4
 filelock==3.8.0

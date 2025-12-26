@@ -1,9 +1,4 @@
-#!/usr/bin/env python3
-# Copyright (c) Meta Platforms, Inc. All Rights Reserved
-"""
-optimizer, ref:
-https://github.com/huggingface/transformers/blob/master/transformers/optimization.property  #noqa
-"""
+
 import math
 
 import torch

@@ -1,7 +1,4 @@
-#!/usr/bin/env python3
-"""
-major actions here: fine-tune the features and evaluate different settings
-"""
+
 import os
 import torch
 import warnings

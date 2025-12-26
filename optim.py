@@ -1,11 +1,3 @@
-# --------------------------------------------------------
-# SA2VP: Spatially Aligned-and-Adapted Visual Prompt code
-# reference:
-# BEIT: BERT Pre-Training of Image Transformers (https://arxiv.org/abs/2106.08254)
-# Github source: https://github.com/microsoft/unilm/tree/master/beit
-# Based on timm
-# https://github.com/rwightman/pytorch-image-models/tree/master/timm
-# --------------------------------------------------------'
 import torch
 from torch import optim as optim
 
@@ -179,3 +171,4 @@ def create_optimizer(args, model, get_num_layer=None, get_layer_scale=None, filt
             optimizer = Lookahead(optimizer)
 
     return optimizer
+

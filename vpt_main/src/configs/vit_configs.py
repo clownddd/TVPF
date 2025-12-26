@@ -1,8 +1,4 @@
-#!/usr/bin/env python3
-"""
-Copyright (c) Meta Platforms, Inc. All Rights Reserved
-https://github.com/jeonsworld/ViT-pytorch/blob/main/models/configs.py
-"""
+
 import ml_collections
 
 

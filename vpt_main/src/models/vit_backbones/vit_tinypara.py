@@ -1,10 +1,4 @@
-#!/usr/bin/env python3
-# Copyright (c) Meta Platforms, Inc. All Rights Reserved
-"""
-models for vits, borrowed from
-https://github.com/jeonsworld/ViT-pytorch/blob/main/models/modeling_resnet.py
-https://github.com/jeonsworld/ViT-pytorch/blob/main/models/modeling.py
-"""
+
 import copy
 import logging
 import math
@@ -16,6 +10,7 @@ from operator import mul
 import torch
 import torch.nn as nn
 import numpy as np
+import torch.nn.functional as F
 
 from torch.nn import Dropout, Softmax, Linear, Conv2d, LayerNorm
 from torch.nn.modules.utils import _pair
@@ -95,15 +90,7 @@ class CrossAttention(nn.Module):
 
         q = self.to_q(y_q) # x_qkv[:, 0].unsqueeze(1)
         q = rearrange(q, 'b n (h d) -> b h n d', h = h)
-        
-        """
-        dots = einsum('b h i d, b h j d -> b h i j', q, k) * self.scale
-        attn = dots.softmax(dim=-1)
-        out = einsum('b h i j, b h j d -> b h i d', attn, v)
-        out = rearrange(out, 'b h n d -> b n (h d)')
-        out =  self.to_out(out)
-        return self.to_drop(out)
-        """
+
         # 3x3 size
         
         q_list = list()
@@ -149,6 +136,177 @@ class CrossAttention(nn.Module):
         
         new_out = self.to_out(new_out)
         return self.to_drop(new_out)
+
+class DeformableSpatialAlignment(nn.Module):
+    def __init__(self, dim=768, heads=12, dim_head=64, dropout=0.1):
+        super(DeformableSpatialAlignment, self).__init__()
+        inner_dim = dim_head * heads
+        
+        self.heads = heads
+        self.scale = dim_head ** -0.5
+        
+        # 注意力计算组件
+        self.to_q = nn.Linear(dim, inner_dim)
+        self.to_k = nn.Linear(dim, inner_dim)
+        self.to_v = nn.Linear(dim, inner_dim)
+        self.to_out = nn.Linear(inner_dim, dim)
+        self.dropout = nn.Dropout(dropout)
+        
+        # 偏移量预测MLP
+        self.offset_predictor = nn.Sequential(
+            nn.Linear(dim, dim // 2),
+            nn.GELU(),
+            nn.Linear(dim // 2, 2 * 9)  # 预测9个点的x,y偏移量
+        )
+        
+        # 图像尺寸设置 (假设14x14的特征图)
+        self.grid_size = 14
+        self.K = 9  # 每个查询使用9个可变形点
+        
+    def bilinear_interpolate(self, image_tokens, points):
+
+        batch_size, _, dim = image_tokens.shape
+        num_points = points.size(1)
+        
+        # 提取点的x,y坐标
+        x, y = points[:, :, 0], points[:, :, 1]  # [batch_size, num_points]
+        
+        # 计算相邻的四个整数坐标
+        x0 = torch.floor(x).long()
+        y0 = torch.floor(y).long()
+        x1 = x0 + 1
+        y1 = y0 + 1
+        
+        # 确保在范围内
+        x0 = torch.clamp(x0, 0, self.grid_size-1)
+        y0 = torch.clamp(y0, 0, self.grid_size-1)
+        x1 = torch.clamp(x1, 0, self.grid_size-1)
+        y1 = torch.clamp(y1, 0, self.grid_size-1)
+        
+        # 计算双线性插值权重，根据论文中的g(a,b) = max(0, 1-|a-b|)
+        Wij = torch.zeros(batch_size, num_points, 4, device=points.device)
+        
+        # 左上角(x0,y0)
+        Wij[:, :, 0] = torch.clamp(1 - torch.abs(x - x0.float()), min=0) * \
+                       torch.clamp(1 - torch.abs(y - y0.float()), min=0)
+        
+        # 左下角(x0,y1)
+        Wij[:, :, 1] = torch.clamp(1 - torch.abs(x - x0.float()), min=0) * \
+                       torch.clamp(1 - torch.abs(y - y1.float()), min=0)
+        
+        # 右上角(x1,y0)
+        Wij[:, :, 2] = torch.clamp(1 - torch.abs(x - x1.float()), min=0) * \
+                       torch.clamp(1 - torch.abs(y - y0.float()), min=0)
+        
+        # 右下角(x1,y1)
+        Wij[:, :, 3] = torch.clamp(1 - torch.abs(x - x1.float()), min=0) * \
+                       torch.clamp(1 - torch.abs(y - y1.float()), min=0)
+        
+        # 将坐标转换为token索引 (从二维到一维)
+        # 注意：我们假设第一个token是[CLS]，所以图像tokens从索引1开始
+        idx00 = y0 * self.grid_size + x0 + 1
+        idx01 = y1 * self.grid_size + x0 + 1
+        idx10 = y0 * self.grid_size + x1 + 1
+        idx11 = y1 * self.grid_size + x1 + 1
+        
+        # 收集所有位置的特征
+        image_tokens_flat = image_tokens.reshape(batch_size * image_tokens.size(1), dim)
+        
+        # 为每个点收集4个相邻位置的特征
+        features = []
+        
+        # 为每个批次收集特征
+        for b in range(batch_size):
+            # 当前批次所有点周围的四个位置
+            pos00 = idx00[b]  # [num_points]
+            pos01 = idx01[b]  # [num_points]
+            pos10 = idx10[b]  # [num_points]
+            pos11 = idx11[b]  # [num_points]
+            
+            # 提取特征并加权
+            f00 = image_tokens[b, pos00]  # [num_points, dim]
+            f01 = image_tokens[b, pos01]  # [num_points, dim]
+            f10 = image_tokens[b, pos10]  # [num_points, dim]
+            f11 = image_tokens[b, pos11]  # [num_points, dim]
+            
+            # 应用权重
+            w = Wij[b]  # [num_points, 4]
+            weighted_feat = (w[:, 0:1] * f00 + w[:, 1:2] * f01 + 
+                             w[:, 2:3] * f10 + w[:, 3:4] * f11)
+            
+            features.append(weighted_feat)
+        
+        # 将所有批次的特征堆叠在一起
+        features = torch.stack(features)  # [batch_size, num_points, dim]
+        
+        return features
+    
+    def forward(self, image_tokens, prompt_tokens):
+        b, n, c = image_tokens.shape
+        p_n = prompt_tokens.shape[1]
+        h = self.heads
+        
+        # 生成查询、键和值
+        q = self.to_q(prompt_tokens)  # [b, p_n, inner_dim]
+        q = rearrange(q, 'b n (h d) -> b h n d', h=h)
+        
+        v = self.to_v(image_tokens)  # [b, n, inner_dim]
+        v = rearrange(v, 'b n (h d) -> b h n d', h=h)
+        
+        # 计算偏移量和可变形点位置
+        all_deform_points = []
+        
+        for i in range(p_n):
+            # 预测当前提示token的偏移量
+            offsets = self.offset_predictor(prompt_tokens[:, i])  # [b, 18]
+            offsets = offsets.view(b, self.K, 2)  # [b, 9, 2] - 9个点，每个点(x,y)偏移
+            
+            # 计算基准位置 - 假设每个提示token对应图像网格中的一个位置
+            base_y = torch.tensor([(i // self.grid_size)], device=offsets.device).expand(b, 1)
+            base_x = torch.tensor([(i % self.grid_size)], device=offsets.device).expand(b, 1)
+            base_pos = torch.cat([base_x, base_y], dim=1).unsqueeze(1)  # [b, 1, 2]
+            
+            # 计算可变形点
+            deform_points = base_pos + offsets  # [b, 9, 2]
+            all_deform_points.append(deform_points)
+        
+        # 处理所有提示
+        outputs = []
+        
+        for i in range(p_n):
+            # 当前提示的查询和可变形点
+            prompt_q = q[:, :, i:i+1, :]  # [b, h, 1, d]
+            deform_points = all_deform_points[i]  # [b, 9, 2]
+            
+            # 使用双线性插值获取可变形点的特征
+            deform_feats = self.bilinear_interpolate(image_tokens, deform_points)  # [b, 9, c]
+            deform_k = self.to_k(deform_feats)  # [b, 9, inner_dim]
+            deform_k = rearrange(deform_k, 'b n (h d) -> b h n d', h=h)
+            
+            # 计算注意力
+            dots = einsum('b h i d, b h j d -> b h i j', prompt_q, deform_k) * self.scale
+            attn = dots.softmax(dim=-1)
+            attn = self.dropout(attn)
+            
+            # 获取可变形点的值特征
+            deform_v = self.to_v(deform_feats)  # [b, 9, inner_dim]
+            deform_v = rearrange(deform_v, 'b n (h d) -> b h n d', h=h)
+            
+            # 应用注意力
+            out = einsum('b h i j, b h j d -> b h i d', attn, deform_v)
+            out = rearrange(out, 'b h n d -> b n (h d)')  # [b, 1, inner_dim]
+            
+            # 根据公式添加原始提示特征 P'(x,y) = softmax(qk^T/sqrt(d_k))·V + P(x,y)
+            out = out + prompt_tokens[:, i:i+1]
+            
+            outputs.append(out)
+        
+        # 合并所有提示的结果
+        outputs = torch.cat(outputs, dim=1)  # [b, p_n, c]
+        outputs = self.to_out(outputs)
+        outputs = self.dropout(outputs)
+        
+        return outputs
 
 
 class Cross_Block(nn.Module):
@@ -200,6 +358,26 @@ class Cross_Block(nn.Module):
             self.attention_norm.bias.copy_(np2th(weights[pjoin(ROOT, ATTENTION_NORM, "bias")]))
             print("load cross attn weight finished !!!")
 
+class DSA_Block(nn.Module):
+    def __init__(self, config, vis):
+        super(DSA_Block, self).__init__()
+        self.hidden_size = config.hidden_size
+        self.attention_norm = LayerNorm(config.hidden_size, eps=1e-6)
+        self.ffn_norm = LayerNorm(config.hidden_size, eps=1e-6)
+        self.attn = DeformableSpatialAlignment()
+        self.ffn = Mlp_small(config)
+
+    def forward(self, kv, q):
+        h = q
+        q = self.attention_norm(q)
+        kv = self.attention_norm(kv)
+        x = self.attn(kv, q)
+        x = x + h
+        
+        x = self.ffn_norm(x)
+        x = self.ffn(x)
+        return x
+
 
 class Attention(nn.Module):
     def __init__(self, config, vis):
@@ -247,6 +425,22 @@ class Attention(nn.Module):
         attention_output = self.proj_dropout(attention_output)
         return attention_output, weights
 
+class InheritanceModule(nn.Module):
+
+    def __init__(self, dim=768):
+        super().__init__()
+        self.mlp1 = nn.Linear(dim, dim // 2)
+        self.mlp2 = nn.Linear(dim // 2, dim)
+        self.norm = LayerNorm(dim, eps=1e-6)
+        
+    def forward(self, x):
+        # 实现 F(·) = LN(MLP(GELU(MLP(·))))
+        x = self.mlp1(x)
+        x = torch.nn.functional.gelu(x)
+        x = self.mlp2(x)
+        x = self.norm(x)
+        return x
+
 
 class Mlp(nn.Module):
     def __init__(self, config):
@@ -277,8 +471,8 @@ class Mlp(nn.Module):
 class Mlp_small(nn.Module):
     def __init__(self, config):
         super(Mlp_small, self).__init__()
-        self.fc1 = Linear(768, 16) # can be 8,32
-        self.fc2 = Linear(16, 768) # can be 8,32
+        self.fc1 = Linear(768, 8) # can be 8,32
+        self.fc2 = Linear(8, 768) # can be 8,32
         self.act_fn = ACT2FN["gelu"]
         self.dropout = Dropout(config.transformer["dropout_rate"])
 
@@ -300,8 +494,7 @@ class Mlp_small(nn.Module):
 
 
 class Embeddings(nn.Module):
-    """Construct the embeddings from patch, position embeddings.
-    """
+
     def __init__(self, config, img_size, in_channels=3):
         super(Embeddings, self).__init__()
         self.hybrid = None
@@ -331,7 +524,7 @@ class Embeddings(nn.Module):
         self.dropout = Dropout(config.transformer["dropout_rate"])
         
         # val = math.sqrt(6. / float(3 * reduce(mul, patch_size, 1) + config.hidden_size))  # noqa
-        self.inner_dim = 16 # can be 8,32
+        self.inner_dim = 8 # can be 8,32
         self.ppt = nn.Parameter(torch.zeros(1, n_patches+1, self.inner_dim))  # deep form 6-layers config.hidden_size
         trunc_normal_(self.ppt, std=0.02)
         self.ppt_proj = nn.Linear(self.inner_dim,768)
@@ -416,26 +609,53 @@ class Block(nn.Module):
             self.ffn_norm.weight.copy_(np2th(weights[pjoin(ROOT, MLP_NORM, "scale")]))
             self.ffn_norm.bias.copy_(np2th(weights[pjoin(ROOT, MLP_NORM, "bias")]))
 
-
 class Encoder(nn.Module):
     def __init__(self, config, vis):
         super(Encoder, self).__init__()
         self.vis = vis
         self.layer = nn.ModuleList()
         self.encoder_norm = LayerNorm(config.hidden_size, eps=1e-6)
+        self.ic_module = InternalCorrelation(config.hidden_size)
         
-        self.add_scale = 0.1 # para that adapt to branch, vision usually 0.1 is good.
-        self.inter_dim = 16 # can tune to best
-        
-        # for cross attn
-        self.cross_attn = nn.ModuleList()
-        for _ in range(12):
-            layer = Cross_Block(config, vis)
-            self.cross_attn.append(copy.deepcopy(layer))
-        
+        # 确保初始化self.layer
         for _ in range(config.transformer["num_layers"]):
             layer = Block(config, vis)
             self.layer.append(copy.deepcopy(layer))
+
+        self.add_scale = 0.1 # para that adapt to branch, vision usually 0.1 is good.
+        self.inter_dim = 8 # can tune to best
+
+        # 全局提示词参数
+        self.num_global_prompts = 8  # 全局提示词数量M
+        self.global_prompts = nn.ParameterList([
+            nn.Parameter(torch.zeros(1, self.num_global_prompts, config.hidden_size))
+            for _ in range(config.transformer["num_layers"])
+        ])
+        
+        # 继承机制模块
+        self.inheritance_modules = nn.ModuleList([
+            InheritanceModule(config.hidden_size)
+            for _ in range(config.transformer["num_layers"] - 1)  # 第一层没有前一层
+        ])
+        
+        # 平衡权重参数
+        self.lambda_weight = nn.Parameter(torch.ones(1) * 0.5)  # λ参数
+        self.alpha_weight = nn.Parameter(torch.ones(1) * 0.5)   # α参数
+
+        # 初始化全局提示词
+        for i in range(config.transformer["num_layers"]):
+            trunc_normal_(self.global_prompts[i], std=0.02)
+        
+        
+        self.dsa_blocks = nn.ModuleList()  # 浅层使用DSA (0-7层)
+        for _ in range(8):
+            layer = DSA_Block(config, vis)
+            self.dsa_blocks.append(copy.deepcopy(layer))
+
+        self.rsa_blocks = nn.ModuleList()  # 深层将使用RSA (8-11层)
+        for _ in range(4):
+            layer = Cross_Block(config, vis)  # 暂时用原来的Cross_Block
+            self.rsa_blocks.append(copy.deepcopy(layer))
         
         # for deep prompt add scale to new prompt  2
         self.cross_conv = nn.Parameter(torch.zeros([2, 768]))
@@ -454,38 +674,105 @@ class Encoder(nn.Module):
             nn.init.xavier_uniform_(self.deep_proj[i].weight)
             nn.init.normal_(self.deep_proj[i].bias, std=1e-6)
 
-    def forward(self, hidden_states, prompt_states): # jdg
+
+
+    def forward(self, hidden_states, prompt_states):
         attn_weights = []
         
-        prompt_list = [4,8] # layer that add prompt
-        # prompt_list = [-1]
-        b2p_list = [0,4,8] # adapt from base to prompt
-        p2b_list = [1,2,3,5,6,7,9,10,11] # adapt from prompt to base
+        prompt_list = [4, 8]
+        b2p_list = [0, 4, 8]
+        p2b_list = [1, 2, 3, 5, 6, 7, 9, 10, 11]
+        
+        # 存储每层的全局提示词
+        global_prompt_states = []
+        prev_global_prompt = None
         
         for i in range(12):
-            if i in p2b_list:
-                fusion_states = self.cross_attn[i](prompt_states, hidden_states)
-                prompt_states, prompt_weights = self.layer[i](prompt_states)
-                hidden_states, weights = self.layer[i](hidden_states)
-                hidden_states = hidden_states+fusion_states*self.add_scale
-            else:
-                fusion_states = self.cross_attn[i](hidden_states, prompt_states)
-                prompt_states, prompt_weights = self.layer[i](prompt_states)
-                if i in prompt_list:
-                    bs = prompt_states.shape[0]
-                    inner_states, prompt_weights = self.layer[i](self.deep_proj[i//4-1](self.deep_ppt[i//4-1]).expand(bs, -1, -1))
-                    prompt_states = prompt_states+inner_states*self.cross_conv[i//4-1]
+            # 处理全局提示词
+            batch_size = hidden_states.shape[0]
+            current_global_prompt = self.global_prompts[i].expand(batch_size, -1, -1)
             
-                hidden_states, weights = self.layer[i](hidden_states)
-                prompt_states = prompt_states+fusion_states*self.add_scale
-                    
-            if self.vis:
-                attn_weights.append(weights)
+            if i > 0:
+                # 应用继承机制
+                inheritance_module = self.inheritance_modules[i-1]
+                prev_processed = inheritance_module(prev_global_prompt)
                 
+                # P_trans可以是从局部提示词转换而来的
+                p_trans = prompt_states.mean(dim=1, keepdim=True).expand(-1, self.num_global_prompts, -1)
+                
+                # 应用公式(11)
+                lambda_val = torch.sigmoid(self.lambda_weight)
+                alpha_val = torch.sigmoid(self.alpha_weight)
+                current_global_prompt = (lambda_val * prev_processed + 
+                                        alpha_val * p_trans + 
+                                        (1 - lambda_val - alpha_val) * current_global_prompt)
+            
+            # 记录局部提示词和全局提示词的原始大小
+            local_prompt_size = prompt_states.size(1)
+            global_prompt_size = current_global_prompt.size(1)
+            
+            # 将全局提示词与局部提示词合并，一起输入Transformer进行交互
+            combined_prompt = torch.cat([prompt_states, current_global_prompt], dim=1)
+            combined_prompt, _ = self.layer[i](combined_prompt)
+            
+            # 交互后分离
+            prompt_states = combined_prompt[:, :local_prompt_size, :]
+            current_global_prompt = combined_prompt[:, local_prompt_size:local_prompt_size+global_prompt_size, :]
+            
+            # 存储当前层的全局提示词，用于下一层
+            prev_global_prompt = current_global_prompt
+            global_prompt_states.append(current_global_prompt)
+            
+            # 处理局部提示词和图像特征
+            if i < 8:
+                if i in p2b_list:
+                    fusion_states = self.dsa_blocks[i](prompt_states, hidden_states)
+                    hidden_states, weights = self.layer[i](hidden_states)
+                    hidden_states = hidden_states + fusion_states * self.add_scale
+                else:
+                    fusion_states = self.dsa_blocks[i](hidden_states, prompt_states)
+                    if i in prompt_list:
+                        bs = prompt_states.shape[0]
+                        inner_states, _ = self.layer[i](self.deep_proj[i//4-1](self.deep_ppt[i//4-1]).expand(bs, -1, -1))
+                        prompt_states = prompt_states + inner_states * self.cross_conv[i//4-1]
+                    
+                    hidden_states, weights = self.layer[i](hidden_states)
+                    prompt_states = prompt_states + fusion_states * self.add_scale
+                
+                # 应用IC模块
+                prompt_states = self.ic_module(prompt_states)
+                
+                if self.vis:
+                    attn_weights.append(weights)
+            else:
+                idx = i - 8
+                if i in p2b_list:
+                    fusion_states = self.rsa_blocks[idx](prompt_states, hidden_states)
+                    hidden_states, weights = self.layer[i](hidden_states)
+                    hidden_states = hidden_states + fusion_states * self.add_scale
+                else:
+                    fusion_states = self.rsa_blocks[idx](hidden_states, prompt_states)
+                    if i in prompt_list:
+                        bs = prompt_states.shape[0]
+                        inner_states, _ = self.layer[idx](self.deep_proj[idx//4-1](self.deep_ppt[idx//4-1]).expand(bs, -1, -1))
+                        prompt_states = prompt_states + inner_states * self.cross_conv[idx//4-1]
+                    
+                    hidden_states, weights = self.layer[i](hidden_states)
+                    prompt_states = prompt_states + fusion_states * self.add_scale
+                
+                # 应用IC模块
+                prompt_states = self.ic_module(prompt_states)
+                
+                if self.vis:
+                    attn_weights.append(weights)
+        
+        # 最终层归一化
         encoded = self.encoder_norm(hidden_states)
         encoded_2 = self.encoder_norm(prompt_states)
+        final_global_prompt = global_prompt_states[-1].mean(dim=1)  # [B, D]
         
-        return encoded, attn_weights, encoded_2
+        return encoded, attn_weights, encoded_2, final_global_prompt
+
 
     def forward_cls_layerwise(self, hidden_states):
         # hidden_states: B, 1+n_patches, dim
@@ -514,8 +801,8 @@ class Transformer(nn.Module):
 
     def forward(self, input_ids):
         embedding_output, p = self.embeddings(input_ids)
-        encoded, attn_weights, encoded_2 = self.encoder(embedding_output, p)
-        return encoded, attn_weights, encoded_2
+        encoded, attn_weights, encoded_2, global_prompt = self.encoder(embedding_output, p)
+        return encoded, attn_weights, encoded_2, global_prompt
     
     def forward_cls_layerwise(self, input_ids):
         print("do this transformer part -----------------------")
@@ -539,16 +826,17 @@ class VisionTransformer(nn.Module):
         self.head = Linear(config.hidden_size, num_classes) if num_classes > 0 else nn.Identity()
 
     def forward(self, x, vis=False):
-        x, attn_weights, ppt = self.transformer(x)
+        x, attn_weights, ppt, global_ppt = self.transformer(x)
         logits = self.head(x[:, 0])
         # logits = self.head(x[:, 1:].mean(dim=1))
 
         if not vis:
-            return logits, ppt[:, 0]
+            return logits, ppt[:, 0], global_ppt
             # return logits, ppt[:, 1:].mean(dim=1), global_ppt.mean(dim=1)
             
         print("return logits and attention --------------------")
         return logits, attn_weights # attn_weights: num_layers, B, num_head, num_patches, num_patches
+
     
     def forward_cls_layerwise(self, x):
         print("do this vit part -----------------------")
@@ -588,12 +876,22 @@ class VisionTransformer(nn.Module):
                 posemb = np.concatenate([posemb_tok, posemb_grid], axis=1)
                 self.transformer.embeddings.position_embeddings.copy_(np2th(posemb))
 
+            # for bname, block in self.transformer.encoder.named_children():
+            #     if bname == 'cross_conv' or bname == 'encoder_norm_2' or bname == 'deep_ppt' or bname == 'deep_proj':
+            #         pass
+            #     else:
+            #         for uname, unit in block.named_children():
+            #             # print(uname, unit)
+            #             unit.load_from(weights, n_block=uname)
+
             for bname, block in self.transformer.encoder.named_children():
-                if bname == 'cross_conv' or bname == 'encoder_norm_2' or bname == 'deep_ppt' or bname == 'deep_proj':
-                    pass
-                else:
-                    for uname, unit in block.named_children():
-                        # print(uname, unit)
+                # 跳过新添加的TVPF组件
+                if bname in ['cross_conv', 'encoder_norm_2', 'deep_ppt', 'deep_proj', 'global_prompts', 
+                            'inheritance_modules', 'lambda_weight', 'alpha_weight', 'ic_module']:
+                    continue
+                for uname, unit in block.named_children():
+                    # 检查组件是否有load_from方法
+                    if hasattr(unit, 'load_from'):
                         unit.load_from(weights, n_block=uname)
 
             if self.transformer.embeddings.hybrid:
@@ -609,7 +907,7 @@ class VisionTransformer(nn.Module):
 
 
 def np2th(weights, conv=False):
-    """Possibly convert HWIO to OIHW."""
+
     if conv:
         weights = weights.transpose([3, 2, 0, 1])
     return torch.from_numpy(weights)
@@ -636,8 +934,6 @@ def conv1x1(cin, cout, stride=1, bias=False):
 
 
 class PreActBottleneck(nn.Module):
-    """Pre-activation (v2) bottleneck block.
-    """
 
     def __init__(self, cin, cout=None, cmid=None, stride=1):
         super().__init__()
@@ -711,7 +1007,7 @@ class PreActBottleneck(nn.Module):
 
 
 class ResNetV2(nn.Module):
-    """Implementation of Pre-activation (v2) ResNet mode."""
+
 
     def __init__(self, block_units, width_factor):
         super().__init__()
@@ -747,3 +1043,93 @@ class ResNetV2(nn.Module):
         x = self.body(x)
         return x
 
+class InternalCorrelation(nn.Module):
+
+    def __init__(self, dim=768, prompt_size=14):
+        super().__init__()
+        self.norm = LayerNorm(dim, eps=1e-6)
+        self.prompt_size = prompt_size  # 假设提示词是一个prompt_size x prompt_size的网格
+        
+    def forward(self, prompt_map):
+
+        B, N, D = prompt_map.shape
+        
+        # 检查输入形状是否符合预期
+        if N != self.prompt_size * self.prompt_size:
+            # 如果不符合预期，直接返回输入
+            return prompt_map
+        
+        # 如果形状符合预期，进行原始的处理
+        H = W = self.prompt_size
+        
+        # 应用层归一化
+        x = self.norm(prompt_map)
+        
+        # 将提示词重塑为二维网格
+        x_grid = x.view(B, H, W, D)
+        
+        # 准备相似度矩阵
+        similarity_matrix = torch.zeros(B, N, 9).to(x.device)  # 每个token与自己和8个邻居的相似度
+        
+        # 归一化特征向量以计算余弦相似度
+        x_norm = F.normalize(x, p=2, dim=-1)
+        
+        # 为了处理边界情况，我们对特征图进行填充
+        x_grid_padded = F.pad(x_grid, (0, 0, 1, 1, 1, 1), mode='constant')
+        x_norm_grid = F.normalize(x_grid_padded, p=2, dim=-1)
+        
+        # 计算每个token与其邻居的相似度
+        idx = 0
+        for i in range(H):
+            for j in range(W):
+                # 当前token在填充后的网格中的位置
+                i_pad = i + 1
+                j_pad = j + 1
+                
+                # 中心token的特征
+                center = x_norm_grid[:, i_pad, j_pad, :].unsqueeze(1)  # [B, 1, D]
+                
+                # 收集中心token和其8个邻居
+                neighbors = []
+                for di in [-1, 0, 1]:
+                    for dj in [-1, 0, 1]:
+                        neighbors.append(x_norm_grid[:, i_pad+di, j_pad+dj, :].unsqueeze(1))  # [B, 1, D]
+                
+                # 将邻居连接起来
+                neighbors = torch.cat(neighbors, dim=1)  # [B, 9, D]
+                
+                # 计算余弦相似度
+                sim = torch.bmm(center, neighbors.transpose(1, 2)).squeeze(1)  # [B, 9]
+                
+                # 存储相似度
+                similarity_matrix[:, idx, :] = sim
+                idx += 1
+        
+        # 应用Softmax得到权重矩阵
+        weights = F.softmax(similarity_matrix, dim=-1)  # [B, N, 9]
+        
+        # 准备更新后的提示词
+        updated_prompt = torch.zeros_like(prompt_map)
+        
+        # 使用权重更新提示词
+        idx = 0
+        for i in range(H):
+            for j in range(W):
+                i_pad = i + 1
+                j_pad = j + 1
+                
+                # 收集中心token和其8个邻居的特征
+                neighbor_features = []
+                for di in [-1, 0, 1]:
+                    for dj in [-1, 0, 1]:
+                        neighbor_features.append(x_grid_padded[:, i_pad+di, j_pad+dj, :].unsqueeze(1))  # [B, 1, D]
+                
+                # 将邻居特征连接起来
+                neighbor_features = torch.cat(neighbor_features, dim=1)  # [B, 9, D]
+                
+                # 使用权重更新当前token
+                w = weights[:, idx, :].unsqueeze(1)  # [B, 1, 9]
+                updated_prompt[:, idx, :] = torch.bmm(w, neighbor_features).squeeze(1)  # [B, D]
+                idx += 1
+        
+        return updated_prompt

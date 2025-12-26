@@ -1,11 +1,3 @@
-# --------------------------------------------------------
-# SA2VP: Spatially Aligned-and-Adapted Visual Prompt code
-# reference:
-# BEIT: BERT Pre-Training of Image Transformers (https://arxiv.org/abs/2106.08254)
-# Github source: https://github.com/microsoft/unilm/tree/master/beit
-# Based on timm
-# https://github.com/rwightman/pytorch-image-models/tree/master/timm
-# --------------------------------------------------------'
 import os
 import torch
 
@@ -16,7 +8,7 @@ from timm.data.constants import \
 from transforms import RandomResizedCropAndInterpolationWithTwoPic, RandomResizedCropAndInterpolationWithTwoPicVal
 from timm.data import create_transform
 
-from dataset_folder import ImageFolder
+from datafolder import ImageFolder
 from timm.data.transforms import str_to_interp_mode
 import json
 
@@ -37,25 +29,7 @@ import csv
 
 
 class DTD(VisionDataset):
-    """`Describable Textures Dataset (DTD) <https://www.robots.ox.ac.uk/~vgg/data/dtd/>`_.
 
-    Args:
-        root (string): Root directory of the dataset.
-        split (string, optional): The dataset split, supports ``"train"`` (default), ``"val"``, or ``"test"``.
-        partition (int, optional): The dataset partition. Should be ``1 <= partition <= 10``. Defaults to ``1``.
-
-            .. note::
-
-                The partition only changes which split each image belongs to. Thus, regardless of the selected
-                partition, combining all splits will result in all images.
-
-        transform (callable, optional): A function/transform that  takes in a PIL image and returns a transformed
-            version. E.g, ``transforms.RandomCrop``.
-        target_transform (callable, optional): A function/transform that takes in the target and transforms it.
-        download (bool, optional): If True, downloads the dataset from the internet and
-            puts it in root directory. If dataset is already downloaded, it is not
-            downloaded again. Default is False.
-    """
 
     _URL = "https://www.robots.ox.ac.uk/~vgg/data/dtd/download/dtd-r1.0.1.tar.gz"
     _MD5 = "fff73e5086ae6bdbea199a49dfb8a4c1"
@@ -180,18 +154,7 @@ classes = [
 
 
 class GTSRB(VisionDataset):
-    """`German Traffic Sign Recognition Benchmark (GTSRB) <https://benchmark.ini.rub.de/>`_ Dataset.
 
-    Args:
-        root (string): Root directory of the dataset.
-        split (string, optional): The dataset split, supports ``"train"`` (default), or ``"test"``.
-        transform (callable, optional): A function/transform that  takes in an PIL image and returns a transformed
-            version. E.g, ``transforms.RandomCrop``.
-        target_transform (callable, optional): A function/transform that takes in the target and transforms it.
-        download (bool, optional): If True, downloads the dataset from the internet and
-            puts it in root directory. If dataset is already downloaded, it is not
-            downloaded again.
-    """
 
     def __init__(
         self,
@@ -293,25 +256,7 @@ class GTSRB(VisionDataset):
 
 
 class Food101(VisionDataset):
-    """`The Food-101 Data Set <https://data.vision.ee.ethz.ch/cvl/datasets_extra/food-101/>`_.
 
-    The Food-101 is a challenging data set of 101 food categories, with 101'000 images.
-    For each class, 250 manually reviewed test images are provided as well as 750 training images.
-    On purpose, the training images were not cleaned, and thus still contain some amount of noise.
-    This comes mostly in the form of intense colors and sometimes wrong labels. All images were
-    rescaled to have a maximum side length of 512 pixels.
-
-
-    Args:
-        root (string): Root directory of the dataset.
-        split (string, optional): The dataset split, supports ``"train"`` (default) and ``"test"``.
-        transform (callable, optional): A function/transform that  takes in an PIL image and returns a transformed
-            version. E.g, ``transforms.RandomCrop``.
-        target_transform (callable, optional): A function/transform that takes in the target and transforms it.
-        download (bool, optional): If True, downloads the dataset from the internet and
-            puts it in root directory. If dataset is already downloaded, it is not
-            downloaded again. Default is False.
-    """
 
     _URL = "http://data.vision.ee.ethz.ch/cvl/food-101.tar.gz"
     _MD5 = "85eeb15f3717b99a5da872d97d918f87"
@@ -399,22 +344,7 @@ class Food101(VisionDataset):
 
 
 class CIFAR10(VisionDataset):
-    """`CIFAR10 <https://www.cs.toronto.edu/~kriz/cifar.html>`_ Dataset.
 
-    Args:
-        root (string): Root directory of dataset where directory
-            ``cifar-10-batches-py`` exists or will be saved to if download is set to True.
-        train (bool, optional): If True, creates dataset from training set, otherwise
-            creates from test set.
-        transform (callable, optional): A function/transform that takes in an PIL image
-            and returns a transformed version. E.g, ``transforms.RandomCrop``
-        target_transform (callable, optional): A function/transform that takes in the
-            target and transforms it.
-        download (bool, optional): If true, downloads the dataset from the internet and
-            puts it in root directory. If dataset is already downloaded, it is not
-            downloaded again.
-
-    """
 
     base_folder = "cifar-10-batches-py"
     url = "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz"
@@ -548,10 +478,7 @@ class CIFAR10(VisionDataset):
 
 
 class CIFAR100(CIFAR10):
-    """`CIFAR100 <https://www.cs.toronto.edu/~kriz/cifar.html>`_ Dataset.
 
-    This is a subclass of the `CIFAR10` Dataset.
-    """
 
     base_folder = "cifar-100-python"
     url = "https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz"
@@ -572,29 +499,7 @@ class CIFAR100(CIFAR10):
 
 
 class SVHN(VisionDataset):
-    """`SVHN <http://ufldl.stanford.edu/housenumbers/>`_ Dataset.
-    Note: The SVHN dataset assigns the label `10` to the digit `0`. However, in this Dataset,
-    we assign the label `0` to the digit `0` to be compatible with PyTorch loss functions which
-    expect the class labels to be in the range `[0, C-1]`
 
-    .. warning::
-
-        This class needs `scipy <https://docs.scipy.org/doc/>`_ to load data from `.mat` format.
-
-    Args:
-        root (string): Root directory of dataset where directory
-            ``SVHN`` exists.
-        split (string): One of {'train', 'test', 'extra'}.
-            Accordingly dataset is selected. 'extra' is Extra training set.
-        transform (callable, optional): A function/transform that  takes in an PIL image
-            and returns a transformed version. E.g, ``transforms.RandomCrop``
-        target_transform (callable, optional): A function/transform that takes in the
-            target and transforms it.
-        download (bool, optional): If true, downloads the dataset from the internet and
-            puts it in root directory. If dataset is already downloaded, it is not
-            downloaded again.
-
-    """
 
     split_list = {
         "train": [
@@ -712,73 +617,6 @@ class SVHN(VisionDataset):
 
     def extra_repr(self) -> str:
         return "Split: {split}".format(**self.__dict__)
-# end =========================
-
-"""
-class Food101(VisionDataset):
-    _URL = "http://data.vision.ee.ethz.ch/cvl/food-101.tar.gz"
-    _MD5 = "85eeb15f3717b99a5da872d97d918f87"
-
-    def __init__(
-        self,
-        root: str,
-        split: str = "train",
-        transform: Optional[Callable] = None,
-        target_transform: Optional[Callable] = None,
-        download: bool = False,
-    ) -> None:
-        super().__init__(root, transform=transform, target_transform=target_transform)
-        self._split = verify_str_arg(split, "split", ("train", "test"))
-        self._base_folder = Path(self.root) / "food-101"
-        self._meta_folder = self._base_folder / "meta"
-        self._images_folder = self._base_folder / "images"
-
-        if download:
-            self._download()
-
-        if not self._check_exists():
-            raise RuntimeError("Dataset not found. You can use download=True to download it")
-
-        self._labels = []
-        self._image_files = []
-        with open(self._meta_folder / f"{split}.json") as f:
-            metadata = json.loads(f.read())
-
-        self.classes = sorted(metadata.keys())
-        self.class_to_idx = dict(zip(self.classes, range(len(self.classes))))
-
-        for class_label, im_rel_paths in metadata.items():
-            self._labels += [self.class_to_idx[class_label]] * len(im_rel_paths)
-            self._image_files += [
-                self._images_folder.joinpath(*f"{im_rel_path}.jpg".split("/")) for im_rel_path in im_rel_paths
-            ]
-
-    def __len__(self) -> int:
-        return len(self._image_files)
-
-    def __getitem__(self, idx) -> Tuple[Any, Any]:
-        image_file, label = self._image_files[idx], self._labels[idx]
-        image = PIL.Image.open(image_file).convert("RGB")
-
-        if self.transform:
-            image = self.transform(image)
-
-        if self.target_transform:
-            label = self.target_transform(label)
-
-        return image, label
-
-    def extra_repr(self) -> str:
-        return f"split={self._split}"
-
-    def _check_exists(self) -> bool:
-        return all(folder.exists() and folder.is_dir() for folder in (self._meta_folder, self._images_folder))
-
-    def _download(self) -> None:
-        if self._check_exists():
-            return
-        download_and_extract_archive(self._URL, download_root=self.root, md5=self._MD5)
-"""
 
 class VTAB(datasets.folder.ImageFolder):
     def __init__(self, root, my_mode=None, train=True, transform=None, target_transform=None, mode=None,is_individual_prompt=False,**kwargs):
@@ -1386,17 +1224,6 @@ def build_transform(is_train, args):
             transform.transforms[0] = transforms.RandomCrop(
                 args.input_size, padding=4)
         return transform
-    
-    """
-    train_t = []
-    if is_train:
-        train_t.append(transforms.Resize((256,256), interpolation=3))
-        train_t.append(transforms.RandomCrop((224,224)))
-        train_t.append(transforms.RandomHorizontalFlip(0.5))
-        train_t.append(transforms.ToTensor())
-        train_t.append(transforms.Normalize(mean, std))
-        return transforms.Compose(train_t)
-    """
     
     t = []
     if resize_im:

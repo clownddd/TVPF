@@ -1,11 +1,3 @@
-# --------------------------------------------------------
-# SA2VP: Spatially Aligned-and-Adapted Visual Prompt code
-# reference:
-# BEIT: BERT Pre-Training of Image Transformers (https://arxiv.org/abs/2106.08254)
-# Github source: https://github.com/microsoft/unilm/tree/master/beit
-# Based on timm
-# https://github.com/rwightman/pytorch-image-models/tree/master/timm
-# --------------------------------------------------------'
 import io
 import os
 import math
@@ -27,9 +19,7 @@ from tensorboardX import SummaryWriter
 
 
 class SmoothedValue(object):
-    """Track a series of values and provide access to smoothed values over a
-    window or the global series average.
-    """
+
 
     def __init__(self, window_size=20, fmt=None):
         if fmt is None:
@@ -45,9 +35,7 @@ class SmoothedValue(object):
         self.total += value * n
 
     def synchronize_between_processes(self):
-        """
-        Warning: does not synchronize the deque!
-        """
+
         if not is_dist_avail_and_initialized():
             return
         t = torch.tensor([self.count, self.total], dtype=torch.float64, device='cuda')
@@ -197,9 +185,7 @@ class TensorboardLogger(object):
 
 
 def _load_checkpoint_for_ema(model_ema, checkpoint):
-    """
-    Workaround for ModelEma._load_checkpoint to accept an already-loaded object
-    """
+
     mem_file = io.BytesIO()
     torch.save(checkpoint, mem_file)
     mem_file.seek(0)
@@ -207,9 +193,7 @@ def _load_checkpoint_for_ema(model_ema, checkpoint):
 
 
 def setup_for_distributed(is_master):
-    """
-    This function disables printing when not in master process
-    """
+ 
     import builtins as __builtin__
     builtin_print = __builtin__.print
 

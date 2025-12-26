@@ -1,7 +1,4 @@
-#!/usr/bin/env python3
-"""
-launch helper functions
-"""
+
 import argparse
 import os
 import sys

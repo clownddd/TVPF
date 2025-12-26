@@ -1,11 +1,3 @@
-# --------------------------------------------------------
-# SA2VP: Spatially Aligned-and-Adapted Visual Prompt code
-# reference:
-# BEIT: BERT Pre-Training of Image Transformers (https://arxiv.org/abs/2106.08254)
-# Github source: https://github.com/microsoft/unilm/tree/master/beit
-# Based on timm
-# https://github.com/rwightman/pytorch-image-models/tree/master/timm
-# --------------------------------------------------------'
 import math
 import sys
 from typing import Iterable, Optional
@@ -185,11 +177,9 @@ def evaluate(data_loader, model, device):
         
     # gather the stats from all processes
     metric_logger.synchronize_between_processes()
-    """
-    print('* Acc@1 {top1.global_avg:.3f} Acc@5 {top5.global_avg:.3f} loss {losses.global_avg:.3f}'
-          .format(top1=metric_logger.acc1, top5=metric_logger.acc5, losses=metric_logger.loss))
-    """
+
     print('* Acc@1 {top1.global_avg:.3f} loss {losses.global_avg:.3f}'
           .format(top1=metric_logger.acc1, losses=metric_logger.loss))
 
     return {k: meter.global_avg for k, meter in metric_logger.meters.items()}
+

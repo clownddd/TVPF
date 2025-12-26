@@ -1,7 +1,3 @@
-#!/usr/bin/env python3
-"""
-vit with adapter
-"""
 import copy
 import numpy as np
 import torch

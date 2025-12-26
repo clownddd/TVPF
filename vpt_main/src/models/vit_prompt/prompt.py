@@ -1,7 +1,3 @@
-#!/usr/bin/env python3
-"""
-vit with prompt: a clean version with the default settings of VPT
-"""
 import math
 import numpy as np
 import torch

@@ -1,11 +1,3 @@
-# --------------------------------------------------------
-# SA2VP: Spatially Aligned-and-Adapted Visual Prompt code
-# reference:
-# BEIT: BERT Pre-Training of Image Transformers (https://arxiv.org/abs/2106.08254)
-# Github source: https://github.com/microsoft/unilm/tree/master/beit
-# Based on timm
-# https://github.com/rwightman/pytorch-image-models/tree/master/timm
-# --------------------------------------------------------'
 import torch
 import torchvision.transforms.functional as F
 from PIL import Image
@@ -65,19 +57,7 @@ _RANDOM_INTERPOLATION = (InterpolationMode.BILINEAR, InterpolationMode.BICUBIC)
 
 
 class RandomResizedCropAndInterpolationWithTwoPic:
-    """Crop the given PIL Image to random size and aspect ratio with random interpolation.
 
-    A crop of random size (default: of 0.08 to 1.0) of the original size and a random
-    aspect ratio (default: of 3/4 to 4/3) of the original aspect ratio is made. This crop
-    is finally resized to given size.
-    This is popularly used to train the Inception networks.
-
-    Args:
-        size: expected output size of each edge
-        scale: range of size of the origin size cropped
-        ratio: range of aspect ratio of the origin aspect ratio cropped
-        interpolation: Default: PIL.Image.BILINEAR
-    """
 
     def __init__(self, size, second_size=None, scale=(0.08, 1.0), ratio=(3. / 4., 4. / 3.),
                  interpolation='bilinear', second_interpolation='lanczos'):
@@ -105,17 +85,7 @@ class RandomResizedCropAndInterpolationWithTwoPic:
 
     @staticmethod
     def get_params(img, scale, ratio):
-        """Get parameters for ``crop`` for a random sized crop.
 
-        Args:
-            img (PIL Image): Image to be cropped.
-            scale (tuple): range of size of the origin size cropped
-            ratio (tuple): range of aspect ratio of the origin aspect ratio cropped
-
-        Returns:
-            tuple: params (i, j, h, w) to be passed to ``crop`` for a random
-                sized crop.
-        """
         area = img.size[0] * img.size[1]
 
         for attempt in range(10):
@@ -147,13 +117,7 @@ class RandomResizedCropAndInterpolationWithTwoPic:
         return i, j, h, w
 
     def __call__(self, img):
-        """
-        Args:
-            img (PIL Image): Image to be cropped and resized.
 
-        Returns:
-            PIL Image: Randomly cropped and resized image.
-        """
         i, j, h, w = self.get_params(img, self.scale, self.ratio)
         if isinstance(self.interpolation, (tuple, list)):
             interpolation = random.choice(self.interpolation)
@@ -182,19 +146,7 @@ class RandomResizedCropAndInterpolationWithTwoPic:
 
 
 class RandomResizedCropAndInterpolationWithTwoPicVal:
-    """Crop the given PIL Image to random size and aspect ratio with random interpolation.
 
-    A crop of random size (default: of 0.08 to 1.0) of the original size and a random
-    aspect ratio (default: of 3/4 to 4/3) of the original aspect ratio is made. This crop
-    is finally resized to given size.
-    This is popularly used to train the Inception networks.
-
-    Args:
-        size: expected output size of each edge
-        scale: range of size of the origin size cropped
-        ratio: range of aspect ratio of the origin aspect ratio cropped
-        interpolation: Default: PIL.Image.BILINEAR
-    """
 
     def __init__(self, size, second_size=None, scale=(0.08, 1.0), ratio=(3. / 4., 4. / 3.),
                  interpolation='bilinear', second_interpolation='lanczos'):
@@ -222,17 +174,7 @@ class RandomResizedCropAndInterpolationWithTwoPicVal:
 
     @staticmethod
     def get_params(img, scale, ratio):
-        """Get parameters for ``crop`` for a random sized crop.
 
-        Args:
-            img (PIL Image): Image to be cropped.
-            scale (tuple): range of size of the origin size cropped
-            ratio (tuple): range of aspect ratio of the origin aspect ratio cropped
-
-        Returns:
-            tuple: params (i, j, h, w) to be passed to ``crop`` for a random
-                sized crop.
-        """
         area = img.size[0] * img.size[1]
 
         for attempt in range(10):
@@ -264,13 +206,7 @@ class RandomResizedCropAndInterpolationWithTwoPicVal:
         return i, j, h, w
 
     def __call__(self, img):
-        """
-        Args:
-            img (PIL Image): Image to be cropped and resized.
 
-        Returns:
-            PIL Image: Randomly cropped and resized image.
-        """
         # i, j, h, w = self.get_params(img, self.scale, self.ratio)
         if isinstance(self.interpolation, (tuple, list)):
             interpolation = random.choice(self.interpolation)
